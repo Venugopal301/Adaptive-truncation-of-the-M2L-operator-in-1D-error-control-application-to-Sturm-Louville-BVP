@@ -77,7 +77,7 @@ For the reported random-data tests, the M2L FLOP reduction ranges from **22.87% 
 
 | Script | Purpose |
 |---|---|
-| `FMM_trun_M2L_sec_eqn_Sturm.py` | Plots absolute errors of Cauchy- and inverse-square-kernel evaluations relative to direct evaluation at the tenth iteration; plots histograms of absolute function values, execution-time comparisons, and source locations and strengths. |
+| `FMM_trun_M2L_sec_eqn_Sturm_new.py` | Plots absolute errors of Cauchy- and inverse-square-kernel evaluations relative to direct evaluation at the tenth iteration; plots histograms of absolute function values, execution-time comparisons, and source locations and strengths. |
 | `FMM_trun_M2L_rand_data_timing_comparison.py` | Compares the time required for a single evaluation of the Cauchy and inverse-square kernels for randomly generated data. |
 
 These experiments assess numerical accuracy and computational performance for secular-equation evaluation and related kernel calculations.
