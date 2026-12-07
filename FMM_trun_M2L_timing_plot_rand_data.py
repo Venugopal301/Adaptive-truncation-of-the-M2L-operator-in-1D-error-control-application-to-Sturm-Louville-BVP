@@ -1,4 +1,3 @@
-
 # -*- coding: utf-8 -*-
 """
 Created on Mon Jun 22 15:51:28 2026
@@ -22,9 +21,10 @@ from FMM_trun_M2L_expansion_sec_eqn import FMM_trun_M2L_expansion_sec_eqn
 from particle_to_local import particle_to_local
 from flops import flops
 from check_interlacing_sigma_pos import check_interlacing_sigma_pos
+
 # from check_interlacing_sigma_neg import check_interlacing_sigma_neg
 from FMM_fixed_expansion import FMM_fixed_expansion
-
+from safeguard_newton_update_sigma_pos import safeguard_newton_update_sigma_pos
 
 # Parameters
 scaling = 0
@@ -45,14 +45,17 @@ fmm_y_fixed = [None for _ in range(10)]
 exact_cauchy = [None for _ in range(10)]
 exact_inv_square = [None for _ in range(10)]
 exact_y = [None for _ in range(10)]
+failed_indices_trun = [None for _ in range(10)]
+failed_indices_fixed = [None for _ in range(10)]
+failed_indices_exact = [None for _ in range(10)]
 
 abs_error_cauchy = [None for _ in range(10)]
 abs_error_inv_square = [None for _ in range(10)]
 
 rel_error = [None for _ in range(10)]
-#==================================================
+# ==================================================
 #        LOAD DATA
-#==================================================
+# ==================================================
 # data = loadmat("test_data_N_512.mat")
 # data2 = data["data_start"]
 
@@ -60,7 +63,7 @@ rel_error = [None for _ in range(10)]
 # y = np.squeeze(data["y"])
 # q = np.squeeze(data["q"])
 # sigma = 1
- 
+
 
 # # Load data
 
@@ -85,7 +88,7 @@ time_fixed_all = np.zeros(len(n_values))
 time_direct_all = np.zeros(len(n_values))
 
 for jj, n in enumerate(n_values):
-    
+
     print(f"jj = {jj}, n = {n}")
 
     # Generate 2n random points
@@ -97,44 +100,43 @@ for jj, n in enumerate(n_values):
     y = z[1::2]
     q = rng.uniform(0.5, 1.0, n)
     q = q**2  # elementwise square
-    
+
     # Preallocate containers
     # setup_time = np.zeros((max_iter, 1))
     fmm_timer_adaptive = np.zeros(max_iter)
     fmm_timer_fixed = np.zeros(max_iter)
     exact_timer = np.zeros(max_iter)
 
-    
-    for k in range(10,11):
-        eps = 10.0**(-k)
+    for k in range(10, 11):
+        eps = 10.0 ** (-k)
         print("epsilon = ", eps)
-        
-    #========================================================
-    #           ADAPTIVE EXPANSION ORDER 
-    #========================================================    
-    
-            
+
+        # ========================================================
+        #           ADAPTIVE EXPANSION ORDER
+        # ========================================================
+
         start_time_adaptive = time.perf_counter()
-    
-        u1, u2, post_ord, ch, Px, Py, I, nflops, neighbor, r \
-            = FMM_trun_M2L_expansion_sec_eqn(eps, x, y, q, scaling )
-        
+
+        u1, u2, post_ord, ch, Px, Py, I, nflops, neighbor, r = FMM_trun_M2L_expansion_sec_eqn(
+            eps, x, y, q, scaling
+        )
+
         setup_time_adaptive = time.perf_counter() - start_time_adaptive
-    
+
         for iter in range(max_iter):
-            
-            fmm_start_time = time.perf_counter()    
-            
+
+            fmm_start_time = time.perf_counter()
+
             z1 = np.zeros(len(q))
             z2 = np.zeros(len(q))
-            
+
             # ==========================================
             # Near-field interaction & final evaluation
             # ==========================================
-            
+
             for i in post_ord:
                 idx = i - 1
-            
+
                 # leaf node ?
                 if len(ch[idx]) == 0:
                     py = Py[idx]
@@ -145,9 +147,9 @@ for jj, n in enumerate(n_values):
                             z1[py] = Ui @ u1[idx]
                             z2[py] = Ui @ u2[idx]
                             nflops += flops("prod", Ui, "n", u1[idx], "n")
-                            
+
                             near_nodes = [i] + neighbor[idx]
-            
+
                         for j in np.unique(near_nodes):
                             jdx = j - 1
                             px = Px[jdx]
@@ -160,60 +162,65 @@ for jj, n in enumerate(n_values):
                                 z1[py] += D1 @ q[px]
                                 z2[py] += D2 @ q[px]
                                 nflops += D1.shape[0] * (2 * D1.shape[1] - 1) + len(py)
-            
-            z1 = 1 + sigma*z1
-            z2 = sigma*z2
-            ynew = y - (z1 / z2)
-            # print("||y - ynew|| =", np.linalg.norm(y - ynew))
+
+            z1 = 1 + sigma * z1
+            z2 = sigma * z2
+            y2 = y - (z1 / z2)
+            ynew, fail_index = safeguard_newton_update_sigma_pos(x, q, sigma, y2, tol=1e-12)
+            failed_indices_trun[iter] = fail_index
             y = ynew
-            
+
             fmm_cauchy_adaptive[iter] = z1.copy()  # store function values
             fmm_inv_square_adaptive[iter] = z2.copy()
-            
+
             fmm_y[iter] = ynew.copy()  # store updated targets
-            
-            fmm_timer_adaptive[iter] = time.perf_counter() - fmm_start_time + setup_time_adaptive
-            
-             
+
+            fmm_timer_adaptive[iter] = (
+                time.perf_counter() - fmm_start_time + setup_time_adaptive
+            )
+
             flop_counts = nflops
-    
+
         time_adaptive_all[jj] = fmm_timer_adaptive[iter]
-       
-        print('FMM adaptive interlacing failure')           
-        ok_fmm, num_failed_fmm, failed_indices_fmm = check_interlacing_sigma_pos(x, fmm_y[iter])
-        
+
+        print("FMM adaptive interlacing failure")
+        ok_fmm, num_failed_fmm, failed_indices_fmm = check_interlacing_sigma_pos(
+            x, fmm_y[iter]
+        )
+
     r_fixed = r
-    
-    #===================================================================================
+
+    # ===================================================================================
     #   FIXED EXPANSION ORDER
-    #===================================================================================
-    
-    y = z[1::2] # intialize the target vector
-    
+    # ===================================================================================
+
+    y = z[1::2]  # intialize the target vector
+
     for r in [r_fixed]:
-        
+
         start_time_fixed = time.perf_counter()
-        
-        u1, u2, post_ord, ch, Px, Py, I, nflops, neighbor, flop_counts_fixed \
-        = FMM_fixed_expansion(r, x, y, q, scaling)
+
+        u1, u2, post_ord, ch, Px, Py, I, nflops, neighbor, flop_counts_fixed = (
+            FMM_fixed_expansion(r, x, y, q, scaling)
+        )
         # print("r = ", r)
-        
+
         setup_time_fixed = time.perf_counter() - start_time_fixed
-        
+
         for iter in range(max_iter):
-        
-            fmm_start_time_fixed = time.perf_counter() 
-            
+
+            fmm_start_time_fixed = time.perf_counter()
+
             z1 = np.zeros(len(q))
             z2 = np.zeros(len(q))
-            
+
             # ==========================================
             # Near-field interaction & final evaluation
             # ==========================================
-            
+
             for i in post_ord:
                 idx = i - 1
-            
+
                 # leaf node ?
                 if len(ch[idx]) == 0:
                     py = Py[idx]
@@ -225,7 +232,7 @@ for jj, n in enumerate(n_values):
                             z2[py] = Ui @ u2[idx]
                             nflops += flops("prod", Ui, "n", u1[idx], "n")
                             near_nodes = [i] + neighbor[idx]
-            
+
                         for j in np.unique(near_nodes):
                             jdx = j - 1
                             px = Px[jdx]
@@ -238,146 +245,124 @@ for jj, n in enumerate(n_values):
                                 z1[py] += D1 @ q[px]
                                 z2[py] += D2 @ q[px]
                                 nflops += D1.shape[0] * (2 * D1.shape[1] - 1) + len(py)
-    
-    
-            z1 = 1 + sigma*z1
-            z2 = sigma*z2
-            ynew = y - (z1 / z2)
-            # print("||y - ynew|| =", np.linalg.norm(y - ynew))
+
+            z1 = 1 + sigma * z1
+            z2 = sigma * z2
+            y3 = y - (z1 / z2)
+            ynew, fail_index = safeguard_newton_update_sigma_pos(x, q, sigma, y3, tol=1e-12)
             y = ynew
-            
+            failed_indices_fixed[iter] = fail_index
+
             fmm_cauchy_fixed[iter] = z1.copy()  # store function values
             fmm_inv_square_fixed[iter] = z2.copy()
-            
-            fmm_y_fixed[iter] = ynew.copy()  # store updated targets
-            
-            fmm_timer_fixed[iter] = time.perf_counter() - fmm_start_time_fixed + setup_time_fixed
-            
-        time_fixed_all[jj] = fmm_timer_fixed[iter]        
-                # flop_counts = nflops
-        
-        print('FMM fixed interlacing failure')               
-        ok_fmm_fixed, num_failed_fmm_fixed, failed_indices_fmm_fixed = check_interlacing_sigma_pos(x, fmm_y_fixed[iter])
-        
 
-    #========================================================
+            fmm_y_fixed[iter] = ynew.copy()  # store updated targets
+
+            fmm_timer_fixed[iter] = (
+                time.perf_counter() - fmm_start_time_fixed + setup_time_fixed
+            )
+
+        time_fixed_all[jj] = fmm_timer_fixed[iter]
+        # flop_counts = nflops
+
+        print("FMM fixed interlacing failure")
+        ok_fmm_fixed, num_failed_fmm_fixed, failed_indices_fmm_fixed = (
+            check_interlacing_sigma_pos(x, fmm_y_fixed[iter])
+        )
+
+    # ========================================================
     #           DIRECT EVALUATION
-    #========================================================    
-    
-    y = z[1::2] # intialize the target vector
+    # ========================================================
+
+    y = z[1::2]  # intialize the target vector
 
     for iter in range(max_iter):
-        
+
         exact_timer_begin = time.perf_counter()
-        
+
         Ker1 = np.zeros(len(y), dtype=np.float64)
         Ker2 = np.zeros(len(y), dtype=np.float64)
-        
+
         for i in range(len(y)):
             diff = x - y[i]
-        
-            Ker1[i] = np.sum(q / diff)
-            Ker2[i] = np.sum(q / diff**2)        
 
-        Ker1  = 1 + sigma*Ker1
-        Ker2 = sigma*Ker2
-    
-        ynew = y - (Ker1 / Ker2)
-        # print("||y - ynew|| exact =", np.linalg.norm(y - ynew))
+            Ker1[i] = np.sum(q / diff)
+            Ker2[i] = np.sum(q / diff**2)
+
+        Ker1 = 1 + sigma * Ker1
+        Ker2 = sigma * Ker2
+
+        y4 = y - (Ker1 / Ker2)
+
+        ynew, fail_index = safeguard_newton_update_sigma_pos(x, q, sigma, y4, tol=1e-12)
         y = ynew
+        failed_indices_exact[iter] = fail_index
+
         exact_cauchy[iter] = Ker1
         exact_inv_square[iter] = Ker2
         exact_y[iter] = ynew
 
         exact_timer[iter] = time.perf_counter() - exact_timer_begin
-        
+
         # abs_error_cauchy[iter] = np.abs(fmm_cauchy_adaptive[iter] - exact_cauchy[iter])
         # abs_error_inv_square[iter] = np.abs(fmm_inv_square_adaptive[iter] - exact_inv_square[iter])
-        
+
         # rel_error[iter] = ( np.linalg.norm(fmm_cauchy_adaptive[iter] - exact_cauchy[iter])
         #                     / np.linalg.norm(exact_cauchy[iter])
         #                 )
-   
-    time_direct_all[jj] = exact_timer[0]    
-   
-    print('exact interlacing failure')
-    ok_exact, num_failed_exact, failed_indices_exact = check_interlacing_sigma_pos(x, exact_y[iter])
 
+    time_direct_all[jj] = exact_timer[0]
 
-    #======================================================================
+    print("exact interlacing failure")
+    ok_exact, num_failed_exact, failed_indices_direct = check_interlacing_sigma_pos(
+        x, exact_y[iter]
+    )
+
+    # ======================================================================
     # PLOTTING THE TIMGING GRAPHS
-    #======================================================================
-    
+    # ======================================================================
 
-    # #--------------- ALL TEN NEWTON ITERATIONS -----------    
+    # #--------------- ALL TEN NEWTON ITERATIONS -----------
 
     # iterations = np.arange(1, len(fmm_timer_adaptive) + 1)
-    
+
     # plt.figure(figsize=(8, 5))
-    
+
     # plt.plot(iterations, fmm_timer_adaptive,
     #          marker='o', linewidth=1.5, label='Adaptive FMM')
-    
+
     # plt.plot(iterations, fmm_timer_fixed,
     #          marker='^', linewidth=1.5, label='Fixed-order FMM')
-    
+
     # plt.plot(iterations, exact_timer,
     #          marker='s', linewidth=1.5, label='Direct')
-    
+
     # plt.xlabel('Newton iteration')
     # plt.ylabel('Time (s)')
     # plt.title(f'FMM and Direct Evaluation Time per Iteration (n = {n})')
     # plt.xticks(iterations)
     # plt.legend()
     # plt.grid(True, alpha=0.3)
-    
+
     # plt.tight_layout()
     # plt.show()
 
 
-
-#------------ NEWTON FIRST ITERATE ONLY----------------    
+# ------------ NEWTON FIRST ITERATE ONLY----------------
 plt.figure(figsize=(8, 5))
 
-plt.plot(
-    n_values, time_adaptive_all,
-    marker='o', linewidth=1.8,
-    label='Adaptive FMM'
-)
+plt.plot(n_values, time_adaptive_all, marker="o", linewidth=1.8, label="Adaptive FMM")
 
-plt.plot(
-    n_values, time_fixed_all,
-    marker='^', linewidth=1.8,
-    label='Fixed-order FMM'
-)
+plt.plot(n_values, time_fixed_all, marker="^", linewidth=1.8, label="Fixed-order FMM")
 
-plt.plot(
-    n_values, time_direct_all,
-    marker='s', linewidth=1.8,
-    label='Direct evaluation'
-)
+plt.plot(n_values, time_direct_all, marker="s", linewidth=1.8, label="Direct evaluation")
 
-plt.xlabel('Problem size $n$')
-plt.ylabel('Execution time (s)')
-plt.title('Timing Comparison ')
+plt.xlabel("Problem size $n$")
+plt.ylabel("Execution time (s)")
+plt.title("Timing Comparison ")
 
 plt.xticks(n_values, rotation=45)
 plt.legend()
 plt.grid(True, alpha=0.3)
 plt.tight_layout()
 plt.show()
-
-        
-    
-        
-        
-        
-    
-    
-
-        
-
-
-
-
-
